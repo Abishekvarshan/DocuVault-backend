@@ -29,7 +29,7 @@ const schemaFile = path.resolve(here, '..', 'schema.sql');
 
 export async function initializeDatabase() {
   const bootstrap = await mysql.createConnection(connectionOptions);
-  await bootstrap.query(`CREATE DATABASE IF NOT EXISTS \`${databaseName.replace(/`/g, '``')}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
+  await bootstrap.query(`CREATE DATABASE IF NOT EXISTS \`${databaseName.replace(/`/g, '``')}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await bootstrap.end();
   db = mysql.createPool({ ...connectionOptions, database: databaseName });
 
@@ -55,6 +55,6 @@ export async function initializeDatabase() {
     await db.execute('INSERT INTO users(name,email,password_hash,role) VALUES(?,?,?,?)', [
       'Administrator', email, bcrypt.hashSync(pass, 10), 'admin',
     ]);
-    console.log(`Seeded admin account: ${email} / ${pass}  (change this password)`);
+    console.log(`Seeded admin account: ${email}`);
   }
 }
