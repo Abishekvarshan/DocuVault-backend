@@ -38,12 +38,15 @@ export async function initializeDatabase() {
     if (/^(CREATE DATABASE|USE)\b/i.test(statement)) continue;
     await db.query(statement);
   }
-  for (const [column, definition] of [
-    ['can_create_org', 'TINYINT(1) NOT NULL DEFAULT 0'],
-    ['can_create_folders', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  // add columns that older databases do not have yet: [table, column, definition]
+  for (const [table, column, definition] of [
+    ['users', 'can_create_org', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['users', 'can_create_folders', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['images', 'document_date', 'DATE NULL'],   // optional: date printed on the document
+    ['images', 'upload_date', 'DATE NULL'],     // optional: upload date entered by the user
   ]) {
-    const [found] = await db.execute('SELECT 1 FROM information_schema.columns WHERE table_schema=? AND table_name=? AND column_name=?', [databaseName, 'users', column]);
-    if (!found.length) await db.query(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+    const [found] = await db.execute('SELECT 1 FROM information_schema.columns WHERE table_schema=? AND table_name=? AND column_name=?', [databaseName, table, column]);
+    if (!found.length) await db.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
   }
   const [admins] = await db.execute('SELECT 1 FROM users WHERE role=? LIMIT 1', ['admin']);
   if (!admins.length) {

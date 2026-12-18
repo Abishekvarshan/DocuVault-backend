@@ -19,6 +19,31 @@ const dirOf = (id) => path.join(IMAGE_DIR, String(id));
 const all = async (sql, params = []) => (await db.execute(sql, params))[0];
 const one = async (sql, params = []) => (await all(sql, params))[0];
 
+/* ---- optional dates: document_date (date on the document) and upload_date (date the user says it was uploaded) ---- */
+let migrated;
+const ensureDateColumns = () => (migrated ||= (async () => {
+  const rows = await all("SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='images'");
+  const have = new Set(rows.map((x) => x.c));
+  for (const col of ['document_date', 'upload_date']) {
+    if (!have.has(col)) await db.execute(`ALTER TABLE images ADD COLUMN ${col} DATE NULL`);
+  }
+})().catch((error) => { migrated = undefined; throw error; }));
+r.use((req, res, next) => ensureDateColumns().then(() => next(), next));
+
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (v) => {
+  if (!v) return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+  return String(v).slice(0, 10);
+};
+// accepts YYYY-MM-DD only; anything else (including empty) becomes null
+const cleanDate = (v) => {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const d = new Date(`${s}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s ? null : s;
+};
+
 async function writeVariants(id, buf) {
   const dir = dirOf(id);
   fs.mkdirSync(dir, { recursive: true });
@@ -33,6 +58,8 @@ const dto = (row, p, uploader) => ({
   id: row.id, orgId: row.org_id, folderId: row.folder_id, documentId: row.document_id, title: row.title,
   tags: row.tags ? row.tags.split(',') : [], originalName: row.original_name, mime: row.mime, size: row.size,
   width: row.width, height: row.height, uploadedBy: uploader ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
+  documentDate: ymd(row.document_date),   // optional, "YYYY-MM-DD" or null
+  uploadDate: ymd(row.upload_date),       // optional, "YYYY-MM-DD" or null (fall back to createdAt when null)
   perms: [...(p || [])],
 });
 
@@ -88,6 +115,8 @@ r.get('/images', asyncHandler(async (req, res) => {
     });
   }
   if (!ids.length) return res.json({ items: [], total: 0 });
+  // effective upload date = the date entered by the user, otherwise the real upload date
+  const effUpload = 'COALESCE(i.upload_date, DATE(i.created_at))';
   const where = ['i.org_id=?', `i.folder_id IN (${ids.map(() => '?').join(',')})`];
   const args = [Number(orgId), ...ids];
   if (q) {
@@ -95,10 +124,10 @@ r.get('/images', asyncHandler(async (req, res) => {
     args.push(...Array(4).fill(`%${q}%`));
   }
   if (format) { where.push('i.mime=?'); args.push(format); }
-  if (from) { where.push('DATE(i.created_at)>=DATE(?)'); args.push(from); }
-  if (to) { where.push('DATE(i.created_at)<=DATE(?)'); args.push(to); }
+  if (from) { where.push(`${effUpload}>=DATE(?)`); args.push(from); }
+  if (to) { where.push(`${effUpload}<=DATE(?)`); args.push(to); }
   const order = {
-    newest: 'i.created_at DESC, i.id DESC', oldest: 'i.created_at ASC',
+    newest: `${effUpload} DESC, i.created_at DESC, i.id DESC`, oldest: `${effUpload} ASC, i.created_at ASC`,
     doc: 'i.document_id COLLATE utf8mb4_0900_ai_ci ASC',
     name: 'i.original_name COLLATE utf8mb4_0900_ai_ci ASC', size: 'i.size DESC',
   }[sort] || 'i.id DESC';
@@ -138,8 +167,12 @@ r.get('/images/:id/file', asyncHandler(async (req, res) => {
 r.post('/images', upload.single('file'), asyncHandler(async (req, res) => {
   const folderId = Number(req.body.folderId);
   const documentId = (req.body.documentId || '').trim();
+  const documentDate = cleanDate(req.body.documentDate);
+  const uploadDate = cleanDate(req.body.uploadDate);
   if (!req.file) return res.status(400).json({ error: 'No file received.' });
   if (!documentId) return res.status(400).json({ error: 'Document ID is required for every upload.' });
+  if (req.body.documentDate && !documentDate) return res.status(400).json({ error: 'Document date is not a valid date.' });
+  if (req.body.uploadDate && !uploadDate) return res.status(400).json({ error: 'Upload date is not a valid date.' });
   const folder = await one('SELECT * FROM folders WHERE id=?', [folderId]);
   if (!folder) return res.status(400).json({ error: 'Choose a folder to upload into.' });
   const ctx = await permsFor(req.user, folder.org_id);
@@ -154,10 +187,10 @@ r.post('/images', upload.single('file'), asyncHandler(async (req, res) => {
   }
   const meta = await sharp(req.file.buffer, { failOn: 'none' }).metadata();
   const swap = meta.orientation >= 5;
-  const [result] = await db.execute(`INSERT INTO images(org_id,folder_id,document_id,title,tags,original_name,ext,mime,size,width,height,hash,uploaded_by)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, [folder.org_id, folderId, documentId, (req.body.title || '').trim(), '',
+  const [result] = await db.execute(`INSERT INTO images(org_id,folder_id,document_id,title,tags,original_name,ext,mime,size,width,height,hash,uploaded_by,document_date,upload_date)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [folder.org_id, folderId, documentId, (req.body.title || '').trim(), '',
     Buffer.from(req.file.originalname, 'latin1').toString('utf8'), TYPES[req.file.mimetype], req.file.mimetype, req.file.size,
-    swap ? meta.height : meta.width, swap ? meta.width : meta.height, hash, req.user.id]);
+    swap ? meta.height : meta.width, swap ? meta.width : meta.height, hash, req.user.id, documentDate, uploadDate]);
   const id = result.insertId;
   try {
     fs.mkdirSync(dirOf(id), { recursive: true });
@@ -177,8 +210,19 @@ r.patch('/images/:id', asyncHandler(async (req, res) => {
   const documentId = (req.body.documentId ?? g.img.document_id).trim();
   if (!documentId) return res.status(400).json({ error: 'Document ID is required.' });
   const tags = Array.isArray(req.body.tags) ? req.body.tags.map((t) => t.trim()).filter(Boolean).join(',') : g.img.tags;
-  await db.execute('UPDATE images SET document_id=?, title=?, tags=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
-    [documentId, (req.body.title ?? g.img.title).trim(), tags, g.img.id]);
+  // dates: leave unchanged when not sent; an empty string clears the date
+  const dateField = (key, current) => {
+    if (!(key in req.body)) return { ok: true, value: ymd(current) };
+    if (req.body[key] === '' || req.body[key] === null) return { ok: true, value: null };
+    const v = cleanDate(req.body[key]);
+    return v ? { ok: true, value: v } : { ok: false };
+  };
+  const dd = dateField('documentDate', g.img.document_date);
+  const ud = dateField('uploadDate', g.img.upload_date);
+  if (!dd.ok) return res.status(400).json({ error: 'Document date is not a valid date.' });
+  if (!ud.ok) return res.status(400).json({ error: 'Upload date is not a valid date.' });
+  await db.execute('UPDATE images SET document_id=?, title=?, tags=?, document_date=?, upload_date=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
+    [documentId, (req.body.title ?? g.img.title).trim(), tags, dd.value, ud.value, g.img.id]);
   res.json({ image: dto(await one('SELECT * FROM images WHERE id=?', [g.img.id]), g.p) });
 }));
 
@@ -223,8 +267,8 @@ r.post('/images/:id/copy', asyncHandler(async (req, res) => {
   const g = await guard(req, res, 'download'); if (!g) return;
   const f = await targetFolder(req, res); if (!f) return;
   const i = g.img;
-  const [result] = await db.execute(`INSERT INTO images(org_id,folder_id,document_id,title,tags,original_name,ext,mime,size,width,height,hash,uploaded_by)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, [f.org_id, f.id, i.document_id, i.title, i.tags, i.original_name, i.ext, i.mime, i.size, i.width, i.height, i.hash, req.user.id]);
+  const [result] = await db.execute(`INSERT INTO images(org_id,folder_id,document_id,title,tags,original_name,ext,mime,size,width,height,hash,uploaded_by,document_date,upload_date)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [f.org_id, f.id, i.document_id, i.title, i.tags, i.original_name, i.ext, i.mime, i.size, i.width, i.height, i.hash, req.user.id, ymd(i.document_date), ymd(i.upload_date)]);
   fs.cpSync(dirOf(i.id), dirOf(result.insertId), { recursive: true });
   res.status(201).json({ image: dto(await one('SELECT * FROM images WHERE id=?', [result.insertId]), new Set()) });
 }));
