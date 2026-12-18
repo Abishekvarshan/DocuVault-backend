@@ -1,0 +1,117 @@
+name: Deploy backend to Lightsail
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lightsail-backend-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy backend
+        env:
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          test -n "$LIGHTSAIL_HOST"
+          test -n "$LIGHTSAIL_USER"
+          test -n "$LIGHTSAIL_SSH_KEY"
+          test -n "$LIGHTSAIL_KNOWN_HOSTS"
+
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" > "$HOME/.ssh/lightsail_key"
+          printf '%s\n' "$LIGHTSAIL_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/lightsail_key" "$HOME/.ssh/known_hosts"
+
+          ssh -i "$HOME/.ssh/lightsail_key" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$LIGHTSAIL_USER@$LIGHTSAIL_HOST" 'bash -s' <<'REMOTE'
+          set -eu
+          sudo -n -u docuvault bash -s <<'APP'
+          set -eu
+          cd /opt/docuvault/backend
+
+          # The original installer patched these tracked files locally. Remove
+          # only that exact legacy patch so the first automated pull can work.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+
+          paths = {"schema.sql", "src/db.js"}
+          staged = subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0
+          changed = set(subprocess.check_output(
+              ["git", "diff", "--name-only"], text=True
+          ).splitlines())
+
+          if staged:
+              raise SystemExit("Refusing to deploy with staged server-side changes.")
+          if changed:
+              if changed != paths:
+                  raise SystemExit(
+                      "Refusing to deploy: unexpected modified backend files: "
+                      + ", ".join(sorted(changed))
+                  )
+
+              expected = {}
+              for path in paths:
+                  original = subprocess.check_output(
+                      ["git", "show", f"HEAD:{path}"], text=True
+                  )
+                  patched = original.replace(
+                      "utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"
+                  )
+                  if path == "src/db.js":
+                      old_log = (
+                          "console.log(`Seeded admin account: ${email} / ${pass}  "
+                          "(change this password)`);"
+                      )
+                      if patched.count(old_log) != 1:
+                          raise SystemExit(
+                              "Refusing to deploy: backend changes do not match "
+                              "the original installer patch."
+                          )
+                      patched = patched.replace(
+                          old_log,
+                          "console.log(`Seeded admin account: ${email}`);",
+                      )
+                  expected[path] = patched
+
+              if any(Path(path).read_text() != text for path, text in expected.items()):
+                  raise SystemExit(
+                      "Refusing to deploy: backend changes do not match "
+                      "the original installer patch."
+                  )
+              subprocess.run(
+                  ["git", "restore", "--worktree", "--", *sorted(paths)],
+                  check=True,
+              )
+          PY
+
+          git pull --ff-only origin main
+          npm ci --omit=dev --no-audit --no-fund
+          APP
+
+          sudo -n systemctl restart docuvault-backend
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          sudo -n journalctl -u docuvault-backend -n 50 --no-pager
+          exit 1
+          REMOTE
