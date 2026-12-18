@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { db, asyncHandler } from '../db.js';
 import { auth, signToken, publicUser } from '../access.js';
-
+//test
 const r = Router();
 const emailOk = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e || '');
 
