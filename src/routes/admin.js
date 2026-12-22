@@ -44,6 +44,39 @@ r.delete('/users/:id', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---- Reports ----
+r.get('/reports', asyncHandler(async (req, res) => {
+  const users = await all(`SELECT id,name,email,role,active,created_at,last_login_at FROM users ORDER BY name`);
+  const organizations = await all(`SELECT o.id,o.name,
+    (SELECT COUNT(*) FROM folders f WHERE f.org_id=o.id) folders,
+    (SELECT COUNT(*) FROM images i WHERE i.org_id=o.id) documents
+    FROM organizations o ORDER BY o.name`);
+
+  let folderDetails = [];
+  if (req.query.orgId) {
+    folderDetails = await all(`SELECT f.id,f.code,f.name,
+      (SELECT COUNT(*) FROM images i WHERE i.folder_id=f.id) documents
+      FROM folders f WHERE f.org_id=? ORDER BY f.code`, [req.query.orgId]);
+  }
+
+  let documents = [];
+  if (req.query.orgId) {
+    documents = await all(`SELECT i.id,i.folder_id,i.document_id,i.title,i.original_name,i.created_at,i.upload_date,u.name uploaded_by,
+      f.code folder_code,f.name folder_name
+      FROM images i
+      LEFT JOIN users u ON u.id=i.uploaded_by
+      JOIN folders f ON f.id=i.folder_id
+      WHERE i.org_id=? ORDER BY i.created_at DESC`, [req.query.orgId]);
+  }
+
+  res.json({
+    users: users.map((u) => ({ id:u.id,name:u.name,email:u.email,role:u.role,active:!!u.active,createdAt:u.created_at,lastLoginAt:u.last_login_at })),
+    organizations: organizations.map((o) => ({ id:o.id,name:o.name,folders:Number(o.folders),documents:Number(o.documents) })),
+    folders: folderDetails.map((f) => ({ id:f.id,code:f.code,name:f.name,documents:Number(f.documents) })),
+    documents: documents.map((d) => ({ id:d.id,folderId:d.folder_id,documentId:d.document_id,title:d.title || d.original_name,originalName:d.original_name,createdAt:d.created_at,uploadDate:d.upload_date,uploadedBy:d.uploaded_by,folderCode:d.folder_code,folderName:d.folder_name })),
+  });
+}));
+
 // ---- Organizations ----
 r.get('/orgs', asyncHandler(async (req, res) => {
   const organizations = await all(`SELECT o.*, (SELECT COUNT(*) FROM images i WHERE i.org_id=o.id) images, (SELECT COUNT(*) FROM folders f WHERE f.org_id=o.id) folders FROM organizations o ORDER BY name`);

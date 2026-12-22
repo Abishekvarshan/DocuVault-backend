@@ -26,6 +26,7 @@ r.post('/login', asyncHandler(async (req, res) => {
   const user = users[0];
   if (!user || !bcrypt.compareSync(password || '', user.password_hash)) return res.status(401).json({ error: 'Email or password is incorrect.' });
   if (!user.active) return res.status(403).json({ error: 'This account is disabled. Contact an administrator.' });
+  await db.execute('UPDATE users SET last_login_at=CURRENT_TIMESTAMP WHERE id=?', [user.id]);
   res.json({ token: signToken(user), user: publicUser(user) });
 }));
 

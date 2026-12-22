@@ -42,6 +42,7 @@ export async function initializeDatabase() {
   for (const [table, column, definition] of [
     ['users', 'can_create_org', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ['users', 'can_create_folders', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['users', 'last_login_at', 'TIMESTAMP NULL DEFAULT NULL'],
     ['images', 'document_date', 'DATE NULL'],   // optional: date printed on the document
     ['images', 'upload_date', 'DATE NULL'],     // optional: upload date entered by the user
   ]) {
