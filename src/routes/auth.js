@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { db, asyncHandler } from '../db.js';
 import { auth, signToken, publicUser } from '../access.js';
 //test
+//test
 const r = Router();
 const emailOk = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e || '');
 
