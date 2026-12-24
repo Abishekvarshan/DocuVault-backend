@@ -61,7 +61,7 @@ r.get('/reports', asyncHandler(async (req, res) => {
 
   let documents = [];
   if (req.query.orgId) {
-    documents = await all(`SELECT i.id,i.folder_id,i.document_id,i.title,i.original_name,i.created_at,i.upload_date,u.name uploaded_by,
+    documents = await all(`SELECT i.id,i.folder_id,i.document_id,i.title,i.original_name,i.ext,i.created_at,i.upload_date,u.name uploaded_by,
       f.code folder_code,f.name folder_name
       FROM images i
       LEFT JOIN users u ON u.id=i.uploaded_by
@@ -73,7 +73,7 @@ r.get('/reports', asyncHandler(async (req, res) => {
     users: users.map((u) => ({ id:u.id,name:u.name,email:u.email,role:u.role,active:!!u.active,createdAt:u.created_at,lastLoginAt:u.last_login_at })),
     organizations: organizations.map((o) => ({ id:o.id,name:o.name,folders:Number(o.folders),documents:Number(o.documents) })),
     folders: folderDetails.map((f) => ({ id:f.id,code:f.code,name:f.name,documents:Number(f.documents) })),
-    documents: documents.map((d) => ({ id:d.id,folderId:d.folder_id,documentId:d.document_id,title:d.title || d.original_name,originalName:d.original_name,createdAt:d.created_at,uploadDate:d.upload_date,uploadedBy:d.uploaded_by,folderCode:d.folder_code,folderName:d.folder_name })),
+    documents: documents.map((d) => ({ id:d.id,folderId:d.folder_id,documentId:d.document_id,title:d.title || d.original_name,originalName:d.original_name,type:d.ext,createdAt:d.created_at,uploadDate:d.upload_date,uploadedBy:d.uploaded_by,folderCode:d.folder_code,folderName:d.folder_name })),
   });
 }));
 
