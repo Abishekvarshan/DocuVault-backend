@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import path from 'path';
-import { db, IMAGE_DIR, asyncHandler } from '../db.js';
+import { db, IMAGE_DIR, STORAGE_DIR, asyncHandler } from '../db.js';
 import { ALL_PERMS, publicUser } from '../access.js';
 
 const r = Router();
@@ -10,6 +10,25 @@ const ROLES = ['admin', 'staff', 'customer'];
 const need = (res, cond, msg) => (cond ? true : (res.status(400).json({ error: msg }), false));
 const all = async (sql, params = []) => (await db.execute(sql, params))[0];
 const one = async (sql, params = []) => (await all(sql, params))[0];
+
+// ---- Instance storage ----
+r.get('/storage', asyncHandler(async (_req, res) => {
+  const stats = await fs.promises.statfs(STORAGE_DIR);
+  const blockSize = Number(stats.bsize);
+  const totalBytes = Number(stats.blocks) * blockSize;
+  const freeBytes = Number(stats.bfree) * blockSize;
+  const availableBytes = Number(stats.bavail) * blockSize;
+  const usedBytes = Math.max(0, totalBytes - freeBytes);
+  const usedPercent = totalBytes > 0 ? Math.min(100, Number(((usedBytes / totalBytes) * 100).toFixed(1))) : 0;
+
+  res.json({
+    totalBytes,
+    usedBytes,
+    availableBytes,
+    usedPercent,
+    checkedAt: new Date().toISOString(),
+  });
+}));
 
 // ---- Users ----
 r.get('/users', asyncHandler(async (req, res) => {
