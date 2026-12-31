@@ -227,7 +227,7 @@ r.patch('/images/:id', asyncHandler(async (req, res) => {
 }));
 
 r.post('/images/:id/rotate', asyncHandler(async (req, res) => {
-  const g = await guard(req, res, 'edit'); if (!g) return;
+  const g = await guard(req, res, 'view'); if (!g) return;
   try {
     const deg = [90, 180, 270].includes(Number(req.body.degrees)) ? Number(req.body.degrees) : 90;
     const oriented = await sharp(originalFile(g.img), { failOn: 'none' }).rotate().toBuffer();
